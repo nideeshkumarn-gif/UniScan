@@ -27,19 +27,35 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build debug APK
+      # The signing key lives in the UNISCAN_SIGNING secret (line 1: password, line 2: keystore in base64).
+      # Every build is signed with it so new APKs install as updates and keep the documents.
+      - name: Load signing key
+        env:
+          UNISCAN_SIGNING: ${{ secrets.UNISCAN_SIGNING }}
+        run: |
+          if [ -z "$UNISCAN_SIGNING" ]; then
+            echo "::error::The UNISCAN_SIGNING secret is missing. Add it under Settings > Secrets and variables > Actions. Without it the APK could not update the installed app."
+            exit 1
+          fi
+          password=$(printf '%s\n' "$UNISCAN_SIGNING" | sed -n 1p | tr -d '\r')
+          printf '%s\n' "$UNISCAN_SIGNING" | sed -n 2p | tr -d '\r' | base64 -d > "$RUNNER_TEMP/uniscan.jks"
+          echo "::add-mask::$password"
+          echo "UNISCAN_KEYSTORE=$RUNNER_TEMP/uniscan.jks" >> "$GITHUB_ENV"
+          echo "UNISCAN_KEYSTORE_PASSWORD=$password" >> "$GITHUB_ENV"
+
+      - name: Build signed APK
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          ./gradlew --no-daemon assembleRelease
 
       - name: Name the APK by version
         id: apk
         run: |
           version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk "out/UniScan-v${version}-debug.apk"
-          cp "out/UniScan-v${version}-debug.apk" out/UniScan.apk
-          echo "name=UniScan-v${version}-debug" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "out/UniScan-v${version}.apk"
+          cp "out/UniScan-v${version}.apk" out/UniScan.apk
+          echo "name=UniScan-v${version}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v5
@@ -62,8 +78,9 @@ jobs:
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then flags="--latest --prerelease=false"; else flags="--prerelease"; fi
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --target "$SHA" --title "UniScan ${VERSION}" \
-              --notes "Debug APK built by GitHub Actions. Download UniScan.apk below and open it on your phone to install." $flags
+              --notes "Signed APK built by GitHub Actions. It installs as an update over earlier GitHub builds, so your documents are kept. Download UniScan.apk below and open it on your phone to install." $flags
           else
             gh release edit "$tag" $flags
           fi
-          gh release upload "$tag" out/UniScan.apk "out/UniScan-v${VERSION}-debug.apk" --clobber
+          gh release upload "$tag" out/UniScan.apk "out/UniScan-v${VERSION}.apk" --clobber
+          gh release delete-asset "$tag" "UniScan-v${VERSION}-debug.apk" -y 2>/dev/null || true
