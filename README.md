@@ -183,3 +183,17 @@ All existing features (scanning, append pages, import/share-in, PDF/JPEG sharing
 - Removed the Crop left / top / right / bottom sliders. Crop by dragging the corners or edges of the crop box on the page. Keystone, Brightness and Contrast sliders remain under **Crop & adjust**.
 - Removed the Share PDF / Share images buttons from the viewer. Sharing stays in the document menu (⋮ or long-press a document).
 - The viewer now opens as a full-screen layer inside the app instead of a separate dialog window. It always stays clear of the status and navigation bars, so the bottom buttons (Discard / Apply) are fully visible. The Back gesture closes it.
+
+
+## v1.8.0 – Save documents to your phone
+Open a document's menu (⋮ or long-press a document). Below Share PDF / Share images there are two new buttons:
+- **Save PDF** opens Android's save screen with the document name filled in. Pick Downloads, any folder, an SD card or a cloud drive such as Google Drive, and UniScan writes a copy of the PDF there.
+- **Save images** saves every page as a JPEG to the phone's gallery, in `Pictures/UniScan/<document name>` (Android 10 and later). Pages are named `<document>_page_01.jpg`, `_page_02.jpg` and so on. On Android 9 and older, UniScan asks you to pick a folder instead, and creates a `<document name>` folder inside it.
+
+Notes
+- No new permissions are needed. Saving uses Android's system file picker and the MediaStore gallery, so UniScan never gets broad access to your storage.
+- Saved files are copies. Your documents stay in UniScan; editing a document later does not change files you already saved, so save again after editing.
+- Choosing a save location does not trigger *Lock when leaving the app*.
+- A message confirms how many pages were saved, or explains what went wrong.
+
+Version code 6, version name 1.8.0. Stored data format is unchanged, so v1.7.x libraries, settings and edit history carry over.
