@@ -1,5 +1,6 @@
 package com.uniscan.app
 
+import android.content.ContentValues
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
@@ -14,6 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
@@ -84,6 +87,10 @@ class MainActivity : FragmentActivity() {
     private lateinit var backupLauncher: ActivityResultLauncher<String>
     private lateinit var restoreLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var importLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var savePdfLauncher: ActivityResultLauncher<String>
+    private lateinit var saveImagesTreeLauncher: ActivityResultLauncher<Uri?>
+    /** Document waiting for the user to pick where its PDF or images should be saved. */
+    private var pendingSaveDoc: ScanDoc? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,6 +116,16 @@ class MainActivity : FragmentActivity() {
         }
         importLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) importDocuments(uris)
+        }
+        savePdfLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+            val doc = pendingSaveDoc
+            pendingSaveDoc = null
+            if (uri != null && doc != null) savePdfTo(doc, uri)
+        }
+        saveImagesTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+            val doc = pendingSaveDoc
+            pendingSaveDoc = null
+            if (tree != null && doc != null) saveImagesToTree(doc, tree)
         }
         // Draw behind the system bars from the first frame; icon contrast follows the chosen theme.
         val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -176,6 +193,15 @@ class MainActivity : FragmentActivity() {
         onDelete = { doc -> doc.pdf.parentFile?.deleteRecursively(); refresh++ },
         onSharePdf = { shareFile(it.pdf, "application/pdf") },
         onShareImages = { shareImages(it.pages) },
+        onSavePdf = { doc ->
+            if (!doc.pdf.exists()) toast("This document has no PDF to save")
+            else {
+                pendingSaveDoc = doc
+                externalFlowActive = true
+                savePdfLauncher.launch("${exportBaseName(doc)}.pdf")
+            }
+        },
+        onSaveImages = { doc -> saveImages(doc) },
         onEditPage = { doc, page, edit -> editPage(doc, page, edit); refresh++ },
         onUndoPageEdit = { doc, page -> undoPageEdit(doc, page); refresh++ },
         onRedoPageEdit = { doc, page -> redoPageEdit(doc, page); refresh++ },
@@ -881,6 +907,94 @@ class MainActivity : FragmentActivity() {
             val target = File(old.parentFile, cleaned)
             if (target.exists()) toast("A document named $cleaned already exists here")
             else if (!old.renameTo(target)) toast("Could not rename this document")
+        }
+    }
+
+    // ---- Save to device ----
+
+    private fun exportBaseName(doc: ScanDoc): String =
+        doc.name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "UniScan document" }
+
+    /** Writes a copy of the document's PDF to the location the user picked (Downloads, Drive, SD card, ...). */
+    private fun savePdfTo(doc: ScanDoc, uri: Uri) {
+        try {
+            val output = contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("could not open the destination")
+            output.use { out -> FileInputStream(doc.pdf).use { it.copyTo(out) } }
+            toast("Saved ${exportBaseName(doc)}.pdf")
+        } catch (e: Exception) {
+            toast("Could not save PDF: ${e.localizedMessage ?: "unknown error"}")
+        }
+    }
+
+    /**
+     * Saves every page as a JPEG. On Android 10+ the pages go straight to the gallery under
+     * Pictures/UniScan/<document>, with no storage permission needed. Older versions ask the user
+     * to pick a folder instead.
+     */
+    private fun saveImages(doc: ScanDoc) {
+        val pages = doc.pages.filter { it.exists() }
+        if (pages.isEmpty()) { toast("This document has no page images to save"); return }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            pendingSaveDoc = doc
+            externalFlowActive = true
+            saveImagesTreeLauncher.launch(null)
+            return
+        }
+        val base = exportBaseName(doc)
+        val resolver = contentResolver
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        var saved = 0
+        pages.forEachIndexed { index, page ->
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, pageFileName(base, index, pages.size))
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/UniScan/$base")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val item = try { resolver.insert(collection, values) } catch (_: Exception) { null } ?: return@forEachIndexed
+            try {
+                resolver.openOutputStream(item)?.use { out -> FileInputStream(page).use { it.copyTo(out) } }
+                    ?: throw IllegalStateException("no output stream")
+                resolver.update(item, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                saved++
+            } catch (_: Exception) {
+                try { resolver.delete(item, null, null) } catch (_: Exception) {}
+            }
+        }
+        reportImageSave(saved, pages.size, "Pictures/UniScan/$base")
+    }
+
+    private fun saveImagesToTree(doc: ScanDoc, tree: Uri) {
+        val pages = doc.pages.filter { it.exists() }
+        val base = exportBaseName(doc)
+        var saved = 0
+        try {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val folder = DocumentsContract.createDocument(contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, base) ?: parent
+            pages.forEachIndexed { index, page ->
+                try {
+                    val target = DocumentsContract.createDocument(contentResolver, folder, "image/jpeg", pageFileName(base, index, pages.size))
+                        ?: return@forEachIndexed
+                    contentResolver.openOutputStream(target)?.use { out -> FileInputStream(page).use { it.copyTo(out) } }
+                    saved++
+                } catch (_: Exception) {}
+            }
+        } catch (e: Exception) {
+            toast("Could not save images: ${e.localizedMessage ?: "unknown error"}")
+            return
+        }
+        reportImageSave(saved, pages.size, "the chosen folder")
+    }
+
+    private fun pageFileName(base: String, index: Int, total: Int): String =
+        if (total == 1) "$base.jpg" else "${base}_page_${(index + 1).toString().padStart(total.toString().length, '0')}.jpg"
+
+    private fun reportImageSave(saved: Int, total: Int, where: String) {
+        when {
+            saved == total -> toast("Saved ${pageLabel(saved)} to $where")
+            saved > 0 -> toast("Saved $saved of $total pages to $where")
+            else -> toast("Could not save the page images")
         }
     }
 

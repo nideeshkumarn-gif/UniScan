@@ -54,6 +54,8 @@ class UniScanActions(
     val onDelete: (ScanDoc) -> Unit,
     val onSharePdf: (ScanDoc) -> Unit,
     val onShareImages: (ScanDoc) -> Unit,
+    val onSavePdf: (ScanDoc) -> Unit,
+    val onSaveImages: (ScanDoc) -> Unit,
     val onEditPage: (ScanDoc, File, PageEditSettings) -> Unit,
     val onUndoPageEdit: (ScanDoc, File) -> Unit,
     val onRedoPageEdit: (ScanDoc, File) -> Unit,
@@ -278,6 +280,8 @@ fun UniScanHome(
             onOpen = { optionsDoc = null; previewDoc = doc },
             onSharePdf = { optionsDoc = null; actions.onSharePdf(doc) },
             onShareImages = { optionsDoc = null; actions.onShareImages(doc) },
+            onSavePdf = { optionsDoc = null; actions.onSavePdf(doc) },
+            onSaveImages = { optionsDoc = null; actions.onSaveImages(doc) },
             onAddPages = { optionsDoc = null; actions.onAddPages(doc) },
             onRename = { optionsDoc = null; renameDoc = doc },
             onMove = { optionsDoc = null; moveDoc = doc },
@@ -713,6 +717,8 @@ private fun DocumentOptionsSheet(
     onOpen: () -> Unit,
     onSharePdf: () -> Unit,
     onShareImages: () -> Unit,
+    onSavePdf: () -> Unit,
+    onSaveImages: () -> Unit,
     onAddPages: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
@@ -737,6 +743,11 @@ private fun DocumentOptionsSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActionTile("Share PDF", Icons.Default.PictureAsPdf, Modifier.weight(1f), onSharePdf)
                 ActionTile("Share images", Icons.Default.Collections, Modifier.weight(1f), onShareImages)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionTile("Save PDF", Icons.Default.Download, Modifier.weight(1f), onSavePdf)
+                ActionTile("Save images", Icons.Default.AddPhotoAlternate, Modifier.weight(1f), onSaveImages)
             }
             Spacer(Modifier.height(10.dp))
             SheetAction("Open", Icons.Default.Visibility, onClick = onOpen)

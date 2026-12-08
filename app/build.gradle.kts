@@ -12,8 +12,30 @@ android {
         applicationId = "com.uniscan.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.7.2"
+        versionCode = 6
+        versionName = "1.8.0"
+    }
+
+    // One fixed signing key for every build, so a new APK always installs as an update and keeps
+    // the documents. The key comes from UNISCAN_KEYSTORE / UNISCAN_KEYSTORE_PASSWORD, set as
+    // environment variables (GitHub Actions) or in ~/.gradle/gradle.properties (Android Studio).
+    val keystorePath = (findProperty("UNISCAN_KEYSTORE") as String?) ?: System.getenv("UNISCAN_KEYSTORE")
+    val keystorePassword = (findProperty("UNISCAN_KEYSTORE_PASSWORD") as String?) ?: System.getenv("UNISCAN_KEYSTORE_PASSWORD")
+    val uniscanSigning = if (!keystorePath.isNullOrBlank() && !keystorePassword.isNullOrBlank() && file(keystorePath).exists()) {
+        signingConfigs.create("uniscan") {
+            storeFile = file(keystorePath)
+            storePassword = keystorePassword
+            keyAlias = "uniscan"
+            keyPassword = keystorePassword
+        }
+    } else null
+
+    buildTypes {
+        getByName("debug") { if (uniscanSigning != null) signingConfig = uniscanSigning }
+        getByName("release") {
+            isMinifyEnabled = false
+            if (uniscanSigning != null) signingConfig = uniscanSigning
+        }
     }
 
     buildFeatures { compose = true }
