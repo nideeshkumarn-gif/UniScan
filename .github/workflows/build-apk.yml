@@ -1,0 +1,86 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The GitHub Ubuntu runner already ships the Android SDK (ANDROID_HOME) with licences accepted.
+      - name: Point Gradle at the Android SDK
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # The signing key lives in the UNISCAN_SIGNING secret (line 1: password, line 2: keystore in base64).
+      # Every build is signed with it so new APKs install as updates and keep the documents.
+      - name: Load signing key
+        env:
+          UNISCAN_SIGNING: ${{ secrets.UNISCAN_SIGNING }}
+        run: |
+          if [ -z "$UNISCAN_SIGNING" ]; then
+            echo "::error::The UNISCAN_SIGNING secret is missing. Add it under Settings > Secrets and variables > Actions. Without it the APK could not update the installed app."
+            exit 1
+          fi
+          password=$(printf '%s\n' "$UNISCAN_SIGNING" | sed -n 1p | tr -d '\r')
+          printf '%s\n' "$UNISCAN_SIGNING" | sed -n 2p | tr -d '\r' | base64 -d > "$RUNNER_TEMP/uniscan.jks"
+          echo "::add-mask::$password"
+          echo "UNISCAN_KEYSTORE=$RUNNER_TEMP/uniscan.jks" >> "$GITHUB_ENV"
+          echo "UNISCAN_KEYSTORE_PASSWORD=$password" >> "$GITHUB_ENV"
+
+      - name: Build signed APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+
+      - name: Name the APK by version
+        id: apk
+        run: |
+          version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/UniScan-v${version}.apk"
+          cp "out/UniScan-v${version}.apk" out/UniScan.apk
+          echo "name=UniScan-v${version}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.apk.outputs.name }}
+          path: out/UniScan-v*.apk
+          if-no-files-found: error
+
+      # Publishes the APK as a GitHub Release so it has a direct download link.
+      # Builds from main become the "latest" release; pull request builds are marked pre-release.
+      # Links: releases/download/v<version>/UniScan.apk and, for main, releases/latest/download/UniScan.apk
+      - name: Publish APK to GitHub Releases
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.apk.outputs.version }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          tag="v${VERSION}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then flags="--latest --prerelease=false"; else flags="--prerelease"; fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$SHA" --title "UniScan ${VERSION}" \
+              --notes "Signed APK built by GitHub Actions. It installs as an update over earlier GitHub builds, so your documents are kept. Download UniScan.apk below and open it on your phone to install." $flags
+          else
+            gh release edit "$tag" $flags
+          fi
+          gh release upload "$tag" out/UniScan.apk "out/UniScan-v${VERSION}.apk" --clobber
+          gh release delete-asset "$tag" "UniScan-v${VERSION}-debug.apk" -y 2>/dev/null || true

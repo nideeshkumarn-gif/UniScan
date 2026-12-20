@@ -1,5 +1,6 @@
 package com.uniscan.app
 
+import android.content.ContentValues
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
@@ -14,6 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
@@ -84,6 +87,10 @@ class MainActivity : FragmentActivity() {
     private lateinit var backupLauncher: ActivityResultLauncher<String>
     private lateinit var restoreLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var importLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var savePdfLauncher: ActivityResultLauncher<String>
+    private lateinit var saveImagesTreeLauncher: ActivityResultLauncher<Uri?>
+    /** Document waiting for the user to pick where its PDF or images should be saved. */
+    private var pendingSaveDoc: ScanDoc? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,6 +116,16 @@ class MainActivity : FragmentActivity() {
         }
         importLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) importDocuments(uris)
+        }
+        savePdfLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+            val doc = pendingSaveDoc
+            pendingSaveDoc = null
+            if (uri != null && doc != null) savePdfTo(doc, uri)
+        }
+        saveImagesTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+            val doc = pendingSaveDoc
+            pendingSaveDoc = null
+            if (tree != null && doc != null) saveImagesToTree(doc, tree)
         }
         // Draw behind the system bars from the first frame; icon contrast follows the chosen theme.
         val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -174,8 +191,17 @@ class MainActivity : FragmentActivity() {
         onRename = { doc, newName -> renameDocument(doc, newName); refresh++ },
         onMoveFolder = { doc, folder -> moveDocumentToFolder(doc, folder); refresh++ },
         onDelete = { doc -> doc.pdf.parentFile?.deleteRecursively(); refresh++ },
-        onSharePdf = { shareFile(it.pdf, "application/pdf") },
+        onSharePdf = { sharePdf(it) },
         onShareImages = { shareImages(it.pages) },
+        onSavePdf = { doc ->
+            if (!doc.pdf.exists()) toast("This document has no PDF to save")
+            else {
+                pendingSaveDoc = doc
+                externalFlowActive = true
+                savePdfLauncher.launch("${exportBaseName(doc)}.pdf")
+            }
+        },
+        onSaveImages = { doc -> saveImages(doc) },
         onEditPage = { doc, page, edit -> editPage(doc, page, edit); refresh++ },
         onUndoPageEdit = { doc, page -> undoPageEdit(doc, page); refresh++ },
         onRedoPageEdit = { doc, page -> redoPageEdit(doc, page); refresh++ },
@@ -854,24 +880,46 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /**
+     * Rebuilds the document PDF from its page images. The page JPEGs are embedded as they are,
+     * so the PDF has exactly the scan's resolution and quality (no downscaling or re-compression).
+     */
     private fun rebuildPdf(doc: ScanDoc) {
-        val pdf = PdfDocument()
-        try {
-            doc.pages.forEachIndexed { index, file ->
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return@forEachIndexed
-                val pageWidth = 595
-                val pageHeight = (pageWidth.toFloat() * bitmap.height / bitmap.width).toInt().coerceAtLeast(1)
-                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, index + 1).create()
-                val page = pdf.startPage(pageInfo)
-                val scaled = Bitmap.createScaledBitmap(bitmap, pageWidth, pageHeight, true)
-                page.canvas.drawBitmap(scaled, 0f, 0f, null)
-                pdf.finishPage(page)
-                if (scaled !== bitmap) scaled.recycle()
-                bitmap.recycle()
-            }
-            FileOutputStream(doc.pdf).use { pdf.writeTo(it) }
+        JpegPdfWriter.writeFiles(doc.pages, doc.pdf) { file -> reencodeAsJpeg(file) }
+    }
+
+    /** Fallback for a page file that is not a plain JPEG: decode it and encode a high-quality JPEG. */
+    private fun reencodeAsJpeg(file: File): ByteArray? {
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+        return try {
+            java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
         } finally {
-            pdf.close()
+            bitmap.recycle()
+        }
+    }
+
+    /**
+     * Makes sure the PDF that is shared or saved is as sharp as the page images in the app.
+     * Versions before 1.8.1 rebuilt the PDF with every page shrunk to 595 pixels wide, and the
+     * scanner's own PDF can also hold smaller images than the scanned pages. When the PDF holds one
+     * image per page and those images are smaller than the page files, it is rebuilt from the page
+     * files. PDFs that are not like that, such as imported text PDFs, are left untouched.
+     */
+    private fun ensureFullQualityPdf(doc: ScanDoc) {
+        try {
+            val pages = pageFiles(doc)
+            if (pages.isEmpty() || !doc.pdf.exists()) return
+            val text = String(doc.pdf.readBytes(), Charsets.ISO_8859_1)
+            val imageWidths = Regex("/Width\\s+(\\d+)").findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+            val pageWidth = pages.minOf { file ->
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                bounds.outWidth.coerceAtLeast(0)
+            }
+            val lowResolution = imageWidths.size == pages.size && imageWidths.max() < pageWidth
+            if (lowResolution) rebuildPdf(doc.copy(pages = pages))
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
@@ -884,15 +932,130 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun shareFile(file: File, mime: String) {
+    // ---- Save to device ----
+
+    private fun exportBaseName(doc: ScanDoc): String =
+        doc.name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "UniScan document" }
+
+    /** Writes a copy of the document's PDF to the location the user picked (Downloads, Drive, SD card, ...). */
+    private fun savePdfTo(doc: ScanDoc, uri: Uri) {
+        try {
+            val output = contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("could not open the destination")
+            ensureFullQualityPdf(doc)
+            output.use { out -> FileInputStream(doc.pdf).use { it.copyTo(out) } }
+            toast("Saved ${exportBaseName(doc)}.pdf")
+        } catch (e: Exception) {
+            toast("Could not save PDF: ${e.localizedMessage ?: "unknown error"}")
+        }
+    }
+
+    /**
+     * Saves every page as a JPEG. On Android 10+ the pages go straight to the gallery under
+     * Pictures/UniScan/<document>, with no storage permission needed. Older versions ask the user
+     * to pick a folder instead.
+     */
+    private fun saveImages(doc: ScanDoc) {
+        val pages = doc.pages.filter { it.exists() }
+        if (pages.isEmpty()) { toast("This document has no page images to save"); return }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            pendingSaveDoc = doc
+            externalFlowActive = true
+            saveImagesTreeLauncher.launch(null)
+            return
+        }
+        val base = exportBaseName(doc)
+        val resolver = contentResolver
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        var saved = 0
+        pages.forEachIndexed { index, page ->
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, pageFileName(base, index, pages.size))
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/UniScan/$base")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val item = try { resolver.insert(collection, values) } catch (_: Exception) { null } ?: return@forEachIndexed
+            try {
+                resolver.openOutputStream(item)?.use { out -> FileInputStream(page).use { it.copyTo(out) } }
+                    ?: throw IllegalStateException("no output stream")
+                resolver.update(item, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                saved++
+            } catch (_: Exception) {
+                try { resolver.delete(item, null, null) } catch (_: Exception) {}
+            }
+        }
+        reportImageSave(saved, pages.size, "Pictures/UniScan/$base")
+    }
+
+    private fun saveImagesToTree(doc: ScanDoc, tree: Uri) {
+        val pages = doc.pages.filter { it.exists() }
+        val base = exportBaseName(doc)
+        var saved = 0
+        try {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val folder = DocumentsContract.createDocument(contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, base) ?: parent
+            pages.forEachIndexed { index, page ->
+                try {
+                    val target = DocumentsContract.createDocument(contentResolver, folder, "image/jpeg", pageFileName(base, index, pages.size))
+                        ?: return@forEachIndexed
+                    contentResolver.openOutputStream(target)?.use { out -> FileInputStream(page).use { it.copyTo(out) } }
+                    saved++
+                } catch (_: Exception) {}
+            }
+        } catch (e: Exception) {
+            toast("Could not save images: ${e.localizedMessage ?: "unknown error"}")
+            return
+        }
+        reportImageSave(saved, pages.size, "the chosen folder")
+    }
+
+    private fun pageFileName(base: String, index: Int, total: Int): String =
+        if (total == 1) "$base.jpg" else "${base}_page_${(index + 1).toString().padStart(total.toString().length, '0')}.jpg"
+
+    private fun reportImageSave(saved: Int, total: Int, where: String) {
+        when {
+            saved == total -> toast("Saved ${pageLabel(saved)} to $where")
+            saved > 0 -> toast("Saved $saved of $total pages to $where")
+            else -> toast("Could not save the page images")
+        }
+    }
+
+    /**
+     * Shares the PDF under the document's own name. The stored file is always called document.pdf,
+     * and most apps (WhatsApp, Gmail, Drive, ...) show the shared file's name, so a copy named after
+     * the document is placed in the cache and shared instead.
+     */
+    private fun sharePdf(doc: ScanDoc) {
+        if (!doc.pdf.exists()) { toast("This document has no PDF to share"); return }
+        val name = exportBaseName(doc)
+        val shareDir = File(cacheDir, "share")
+        try {
+            shareDir.deleteRecursively()
+            shareDir.mkdirs()
+            ensureFullQualityPdf(doc)
+            val copy = File(shareDir, "$name.pdf")
+            doc.pdf.copyTo(copy, overwrite = true)
+            shareFile(copy, "application/pdf", name)
+        } catch (e: Exception) {
+            toast("Could not share PDF: ${e.localizedMessage ?: "unknown error"}")
+        }
+    }
+
+    private fun shareFile(file: File, mime: String, title: String? = null) {
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
+            if (title != null) {
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TITLE, title)
+            }
+            clipData = android.content.ClipData.newRawUri(title ?: file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         externalFlowActive = true
-        startActivity(Intent.createChooser(intent, "Share document"))
+        startActivity(Intent.createChooser(intent, title?.let { "Share $it" } ?: "Share document"))
     }
 
     private fun shareImages(files: List<File>) {
