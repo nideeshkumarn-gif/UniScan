@@ -880,24 +880,46 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /**
+     * Rebuilds the document PDF from its page images. The page JPEGs are embedded as they are,
+     * so the PDF has exactly the scan's resolution and quality (no downscaling or re-compression).
+     */
     private fun rebuildPdf(doc: ScanDoc) {
-        val pdf = PdfDocument()
-        try {
-            doc.pages.forEachIndexed { index, file ->
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return@forEachIndexed
-                val pageWidth = 595
-                val pageHeight = (pageWidth.toFloat() * bitmap.height / bitmap.width).toInt().coerceAtLeast(1)
-                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, index + 1).create()
-                val page = pdf.startPage(pageInfo)
-                val scaled = Bitmap.createScaledBitmap(bitmap, pageWidth, pageHeight, true)
-                page.canvas.drawBitmap(scaled, 0f, 0f, null)
-                pdf.finishPage(page)
-                if (scaled !== bitmap) scaled.recycle()
-                bitmap.recycle()
-            }
-            FileOutputStream(doc.pdf).use { pdf.writeTo(it) }
+        JpegPdfWriter.writeFiles(doc.pages, doc.pdf) { file -> reencodeAsJpeg(file) }
+    }
+
+    /** Fallback for a page file that is not a plain JPEG: decode it and encode a high-quality JPEG. */
+    private fun reencodeAsJpeg(file: File): ByteArray? {
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+        return try {
+            java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
         } finally {
-            pdf.close()
+            bitmap.recycle()
+        }
+    }
+
+    /**
+     * Makes sure the PDF that is shared or saved is as sharp as the page images in the app.
+     * Versions before 1.8.1 rebuilt the PDF with every page shrunk to 595 pixels wide, and the
+     * scanner's own PDF can also hold smaller images than the scanned pages. When the PDF holds one
+     * image per page and those images are smaller than the page files, it is rebuilt from the page
+     * files. PDFs that are not like that, such as imported text PDFs, are left untouched.
+     */
+    private fun ensureFullQualityPdf(doc: ScanDoc) {
+        try {
+            val pages = pageFiles(doc)
+            if (pages.isEmpty() || !doc.pdf.exists()) return
+            val text = String(doc.pdf.readBytes(), Charsets.ISO_8859_1)
+            val imageWidths = Regex("/Width\\s+(\\d+)").findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+            val pageWidth = pages.minOf { file ->
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                bounds.outWidth.coerceAtLeast(0)
+            }
+            val lowResolution = imageWidths.size == pages.size && imageWidths.max() < pageWidth
+            if (lowResolution) rebuildPdf(doc.copy(pages = pages))
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
@@ -920,6 +942,7 @@ class MainActivity : FragmentActivity() {
         try {
             val output = contentResolver.openOutputStream(uri)
                 ?: throw IllegalStateException("could not open the destination")
+            ensureFullQualityPdf(doc)
             output.use { out -> FileInputStream(doc.pdf).use { it.copyTo(out) } }
             toast("Saved ${exportBaseName(doc)}.pdf")
         } catch (e: Exception) {
@@ -1010,6 +1033,7 @@ class MainActivity : FragmentActivity() {
         try {
             shareDir.deleteRecursively()
             shareDir.mkdirs()
+            ensureFullQualityPdf(doc)
             val copy = File(shareDir, "$name.pdf")
             doc.pdf.copyTo(copy, overwrite = true)
             shareFile(copy, "application/pdf", name)

@@ -202,5 +202,6 @@ Version code 6, version name 1.8.0. Stored data format is unchanged, so v1.7.x l
 ## v1.8.1 – Swipe between pages, PDF shares keep the document name
 - **Swipe through pages.** In the document viewer, slide left or right to move to the next or previous page. The ‹ › arrows and the page list still work and stay in step with the swipe. Swiping pauses while Crop & adjust is open or a page has edits you have not applied yet, so a stray swipe cannot throw away your changes; press Apply or Discard to swipe again.
 - **Shared PDFs use the document's name.** Share PDF now sends `<document name>.pdf` (for example `Electricity bill.pdf`) instead of `document.pdf`, and fills in the subject for email apps. Characters that are not allowed in file names are replaced with `_`.
+- **PDFs are as sharp as the scan.** Earlier versions rebuilt the PDF after any page edit, reorder, delete or added page with every page shrunk to 595 pixels wide, which made text blurry. The PDF now embeds the page JPEGs exactly as they are (full resolution, no re-compression), so shared and saved PDFs match what you see in the app. Older documents whose PDF has smaller images than their pages are rebuilt at full quality automatically the next time you share or save them.
 
 Version code 7, version name 1.8.1. Stored data format is unchanged.
