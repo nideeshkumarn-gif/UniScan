@@ -10,6 +10,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -88,6 +90,21 @@ fun DocumentPreviewDialog(
     }
     pageIndex = pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     val pageFile = pages.getOrNull(pageIndex)
+
+    // Keep the swipeable pager and the selected page in step both ways: a finished swipe selects
+    // the page, and the arrow buttons or the page list move the pager.
+    val pagerState = rememberPagerState { pages.size }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { settled ->
+            if (settled != pageIndex && settled in pages.indices) { resetEdits(); pageIndex = settled }
+        }
+    }
+    LaunchedEffect(pageIndex, pages.size, showPages) {
+        if (pages.isNotEmpty() && pagerState.currentPage != pageIndex) {
+            if (kotlin.math.abs(pagerState.currentPage - pageIndex) == 1) pagerState.animateScrollToPage(pageIndex)
+            else pagerState.scrollToPage(pageIndex)
+        }
+    }
     val bitmap = remember(pageFile?.absolutePath, pageFile?.lastModified(), version) { pageFile?.let { loadPreviewBitmap(it) } }
     val shown = remember(bitmap, rotation) {
         if (bitmap == null || rotation % 360 == 0) bitmap
@@ -175,10 +192,24 @@ fun DocumentPreviewDialog(
                             ColorFilter.colorMatrix(m)
                         }
                     }
+                    // Pages sit side by side: swipe left or right to move between them. Swiping is paused
+                    // while a page has unapplied edits or the crop box is open, so a stray swipe can never
+                    // throw away edits or fight with crop dragging.
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        pageSpacing = 12.dp,
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = !editing && !hasEdits,
+                        key = { pages.getOrNull(it)?.absolutePath ?: it }
+                    ) { page ->
                     Box(
-                        Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).padding(12.dp),
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).padding(12.dp),
                         contentAlignment = Alignment.Center
                     ) {
+                        if (page != pageIndex) {
+                            pages.getOrNull(page)?.let { PagerPageImage(it, page, version) }
+                        } else {
                         val primary = colors.primary
                         Box(
                             Modifier
@@ -257,6 +288,8 @@ fun DocumentPreviewDialog(
                                 }
                             }
                         }
+                        }
+                    }
                     }
 
                     // History + page navigation
@@ -276,9 +309,9 @@ fun DocumentPreviewDialog(
                         Spacer(Modifier.weight(1f))
                         Surface(shape = RoundedCornerShape(50), color = colors.surfaceContainerHigh) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { if (pageIndex > 0) { pageIndex--; resetEdits() } }, enabled = pageIndex > 0) { Icon(Icons.Default.ChevronLeft, "Previous page") }
+                                IconButton(onClick = { if (pageIndex > 0) { resetEdits(); pageIndex-- } }, enabled = pageIndex > 0) { Icon(Icons.Default.ChevronLeft, "Previous page") }
                                 Text("${pageIndex + 1} / ${pages.size}", style = MaterialTheme.typography.labelLarge)
-                                IconButton(onClick = { if (pageIndex < pages.lastIndex) { pageIndex++; resetEdits() } }, enabled = pageIndex < pages.lastIndex) { Icon(Icons.Default.ChevronRight, "Next page") }
+                                IconButton(onClick = { if (pageIndex < pages.lastIndex) { resetEdits(); pageIndex++ } }, enabled = pageIndex < pages.lastIndex) { Icon(Icons.Default.ChevronRight, "Next page") }
                             }
                         }
                     }
@@ -339,6 +372,20 @@ fun DocumentPreviewDialog(
                 }
             )
         }
+    }
+}
+
+/** A neighbouring page shown while swiping; it has no edit overlay. */
+@Composable
+private fun PagerPageImage(file: File, index: Int, version: Int) {
+    val bitmap = remember(file.absolutePath, file.lastModified(), version) { loadPreviewBitmap(file) }
+    if (bitmap != null) {
+        Image(
+            bitmap.asImageBitmap(),
+            "Scanned page ${index + 1}",
+            Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)),
+            contentScale = ContentScale.Fit
+        )
     }
 }
 

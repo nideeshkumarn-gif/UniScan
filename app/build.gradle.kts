@@ -12,8 +12,8 @@ android {
         applicationId = "com.uniscan.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.8.0"
+        versionCode = 7
+        versionName = "1.8.1"
     }
 
     // One fixed signing key for every build, so a new APK always installs as an update and keeps

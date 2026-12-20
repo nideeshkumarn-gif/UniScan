@@ -191,7 +191,7 @@ class MainActivity : FragmentActivity() {
         onRename = { doc, newName -> renameDocument(doc, newName); refresh++ },
         onMoveFolder = { doc, folder -> moveDocumentToFolder(doc, folder); refresh++ },
         onDelete = { doc -> doc.pdf.parentFile?.deleteRecursively(); refresh++ },
-        onSharePdf = { shareFile(it.pdf, "application/pdf") },
+        onSharePdf = { sharePdf(it) },
         onShareImages = { shareImages(it.pages) },
         onSavePdf = { doc ->
             if (!doc.pdf.exists()) toast("This document has no PDF to save")
@@ -998,15 +998,40 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun shareFile(file: File, mime: String) {
+    /**
+     * Shares the PDF under the document's own name. The stored file is always called document.pdf,
+     * and most apps (WhatsApp, Gmail, Drive, ...) show the shared file's name, so a copy named after
+     * the document is placed in the cache and shared instead.
+     */
+    private fun sharePdf(doc: ScanDoc) {
+        if (!doc.pdf.exists()) { toast("This document has no PDF to share"); return }
+        val name = exportBaseName(doc)
+        val shareDir = File(cacheDir, "share")
+        try {
+            shareDir.deleteRecursively()
+            shareDir.mkdirs()
+            val copy = File(shareDir, "$name.pdf")
+            doc.pdf.copyTo(copy, overwrite = true)
+            shareFile(copy, "application/pdf", name)
+        } catch (e: Exception) {
+            toast("Could not share PDF: ${e.localizedMessage ?: "unknown error"}")
+        }
+    }
+
+    private fun shareFile(file: File, mime: String, title: String? = null) {
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
+            if (title != null) {
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TITLE, title)
+            }
+            clipData = android.content.ClipData.newRawUri(title ?: file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         externalFlowActive = true
-        startActivity(Intent.createChooser(intent, "Share document"))
+        startActivity(Intent.createChooser(intent, title?.let { "Share $it" } ?: "Share document"))
     }
 
     private fun shareImages(files: List<File>) {

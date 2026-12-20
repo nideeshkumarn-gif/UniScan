@@ -197,3 +197,10 @@ Notes
 - A message confirms how many pages were saved, or explains what went wrong.
 
 Version code 6, version name 1.8.0. Stored data format is unchanged, so v1.7.x libraries, settings and edit history carry over.
+
+
+## v1.8.1 – Swipe between pages, PDF shares keep the document name
+- **Swipe through pages.** In the document viewer, slide left or right to move to the next or previous page. The ‹ › arrows and the page list still work and stay in step with the swipe. Swiping pauses while Crop & adjust is open or a page has edits you have not applied yet, so a stray swipe cannot throw away your changes; press Apply or Discard to swipe again.
+- **Shared PDFs use the document's name.** Share PDF now sends `<document name>.pdf` (for example `Electricity bill.pdf`) instead of `document.pdf`, and fills in the subject for email apps. Characters that are not allowed in file names are replaced with `_`.
+
+Version code 7, version name 1.8.1. Stored data format is unchanged.
